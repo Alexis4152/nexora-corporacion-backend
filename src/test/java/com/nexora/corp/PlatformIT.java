@@ -286,6 +286,40 @@ class PlatformIT {
     // ── Ciclo de vida ──────────────────────────────────────────────────────────────────────
 
     @Test
+    void corregirFechaDeInicioAnulaYReemiteElCargo() {
+        long customer = customer();
+        LocalDate right = today().minusDays(3);
+        long sub = subscribe(customer, pos, posBasic, today().minusDays(6), false);
+        String oldFolio = jdbc.queryForObject("SELECT folio FROM charges WHERE subscription_id = ?", String.class, sub);
+        Map<String, Object> body = Map.of("startDate", right.toString(), "reason", "Se capturó con fecha equivocada");
+        String path = "/api/v1/subscriptions/" + sub + "/start-date";
+
+        Api ventas = new Api(port);
+        ventas.login(user("VENTAS"), PASSWORD);
+        assertThat(ventas.put(path, body).status()).isEqualTo(403);
+
+        Api admin = new Api(port);
+        admin.login(user("ADMINISTRADOR"), PASSWORD);
+        assertThat(admin.post("/api/v1/auth/reauth", Map.of("password", PASSWORD)).status()).isEqualTo(200);
+        Api.Res ok = admin.put(path, body);
+        assertThat(ok.status()).as(ok.body().toString()).isEqualTo(200);
+        JsonNode row = ok.data().path("row");
+        assertThat(row.path("startDate").asText()).isEqualTo(right.toString());
+        assertThat(row.path("currentPeriodStart").asText()).isEqualTo(right.toString());
+        assertThat(row.path("nextChargeOn").asText()).isEqualTo(right.plusMonths(1).toString());
+        // El cargo original se anula (no se edita) y se emite uno nuevo con el periodo correcto.
+        assertThat(jdbc.queryForObject("SELECT status FROM charges WHERE folio = ?", String.class, oldFolio)).isEqualTo("VOID");
+        assertThat(jdbc.queryForObject("SELECT period_start::text FROM charges WHERE subscription_id = ? AND status <> 'VOID'",
+                String.class, sub)).isEqualTo(right.toString());
+        assertThat(ok.data().path("allowedActions").toString()).contains("CORRECT_START");
+
+        // Con el cargo pagado ya no se puede corregir.
+        assertThat(root.post("/api/v1/payments", paymentBody(customer, "578.84", "SPEI", ref()), Api.key()).status()).isEqualTo(200);
+        Api.Res paid = admin.put(path, Map.of("startDate", right.minusDays(1).toString(), "reason", "Otra corrección"));
+        assertThat(paid.status()).isEqualTo(400);
+    }
+
+    @Test
     void cambioDePlanAMitadDePeriodoProrratea() {
         long customer = customer();
         long sub = subscribe(customer, pos, posBasic, today().minusDays(10), false);

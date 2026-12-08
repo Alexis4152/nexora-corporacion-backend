@@ -50,6 +50,11 @@ public final class SubscriptionDtos {
                                      @Size(max = 300) String reason) {
     }
 
+    /** Corrección de la fecha de inicio capturada por error. El motivo es obligatorio (queda en auditoría). */
+    public record StartDateRequest(@NotNull(message = "Indica la fecha de inicio correcta") LocalDate startDate,
+                                   @NotBlank(message = "Escribe el motivo de la corrección") @Size(max = 300) String reason) {
+    }
+
     public record ChangePlanRequest(@NotNull Long planId, @NotNull BillingPeriod billingPeriod,
                                     @DecimalMin("0.00") @Digits(integer = 10, fraction = 2) BigDecimal price,
                                     @NotBlank @Pattern(regexp = "^(IMMEDIATE|END_OF_PERIOD)$") String effective) {

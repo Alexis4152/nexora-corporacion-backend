@@ -153,6 +153,15 @@ public class SubscriptionQueryService {
                 }
             }
         }
+        boolean firstPeriod = switch (SubscriptionStatus.valueOf(r.status())) {
+            case PENDING_ACTIVATION -> true;
+            case TRIAL -> r.currentPeriodStart() == null;
+            case ACTIVE, GRACE -> r.startDate() != null && r.startDate().equals(r.currentPeriodStart());
+            default -> false;
+        };
+        if (firstPeriod) {
+            a.add("CORRECT_START");
+        }
         return a;
     }
 

@@ -30,6 +30,7 @@ import com.nexora.corp.subscriptions.SubscriptionDtos.CreateRequest;
 import com.nexora.corp.subscriptions.SubscriptionDtos.DiscountRequest;
 import com.nexora.corp.subscriptions.SubscriptionDtos.ExtendTrialRequest;
 import com.nexora.corp.subscriptions.SubscriptionDtos.SellerRequest;
+import com.nexora.corp.subscriptions.SubscriptionDtos.StartDateRequest;
 import com.nexora.corp.subscriptions.SubscriptionDtos.TermsRequest;
 import com.nexora.corp.subscriptions.domain.PeriodMath;
 import com.nexora.corp.subscriptions.domain.Pricing;
@@ -44,6 +45,7 @@ import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -593,6 +595,91 @@ public class SubscriptionService {
         subscriptions.saveAndFlush(s);
         audit.record(AuditEntry.success("subscriptions", "SUBSCRIPTION_TERMS_UPDATED", "Subscription", id).before(before)
                 .after(Map.of("autoRenew", r.autoRenew(), "graceDays", r.graceDays())).build());
+        return s;
+    }
+
+    /**
+     * Corrige la fecha de inicio capturada por error. Solo antes de que haya historia financiera que reescribir:
+     * pendiente de activación, en prueba, o activa / en gracia dentro de su PRIMER periodo, con el cargo de ese periodo
+     * sin pagos ni ajustes y sin otros cargos. El cargo original se ANULA (nunca se edita) y se emite uno nuevo con el
+     * periodo correcto; el día de cobro pasa a ser el de la nueva fecha.
+     */
+    @Transactional
+    public Subscription correctStartDate(Long id, StartDateRequest r) {
+        reauth.require();
+        Subscription s = lock(id);
+        LocalDate today = settings.today();
+        LocalDate before = s.getStartDate();
+        LocalDate start = r.startDate();
+        String reason = r.reason().trim();
+        if (start.equals(before)) {
+            throw new BusinessException("La fecha indicada es la misma que la actual");
+        }
+        if (start.isBefore(today.minusDays(62))) {
+            throw new BusinessException("La fecha de inicio no puede ser anterior a dos meses");
+        }
+        if (start.isAfter(today.plusDays(365))) {
+            throw new BusinessException("La fecha de inicio es demasiado lejana");
+        }
+        SubscriptionStatus status = s.getStatus();
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("from", before.toString());
+        data.put("to", start.toString());
+        data.put("reason", reason);
+
+        if (status == SubscriptionStatus.PENDING_ACTIVATION) {
+            s.setStartDate(start);
+            s.setBillingAnchorDay(start.getDayOfMonth());
+            subscriptions.saveAndFlush(s);
+        } else if (status == SubscriptionStatus.TRIAL && s.getCurrentPeriodStart() == null) {
+            long shift = java.time.temporal.ChronoUnit.DAYS.between(before, start);
+            s.setStartDate(start);
+            s.setBillingAnchorDay(start.getDayOfMonth());
+            s.setTrialEndsOn(s.getTrialEndsOn().plusDays(shift));
+            data.put("trialEndsOn", s.getTrialEndsOn().toString());
+            subscriptions.saveAndFlush(s);
+        } else if ((status == SubscriptionStatus.ACTIVE || status == SubscriptionStatus.GRACE) && before.equals(s.getCurrentPeriodStart())) {
+            if (start.isAfter(today)) {
+                throw new BusinessException("Una suscripción activa no puede iniciar en el futuro. Cancélala y captúrala de nuevo.");
+            }
+            List<Charge> live = charges.findBySubscriptionIdAndStatusNot(id, "VOID");
+            Charge first = live.stream().filter(c -> "SUBSCRIPTION".equals(c.getType()) && before.equals(c.getPeriodStart()))
+                    .findFirst().orElse(null);
+            if (live.size() > 1 || (first == null && !live.isEmpty())) {
+                throw new BusinessException("La suscripción ya tiene otros cargos emitidos; no se puede corregir su fecha de inicio");
+            }
+            if (first != null && (first.getPaidAmount().signum() > 0 || first.getAdjustedAmount().signum() > 0)) {
+                throw new BusinessException("El cargo " + first.getFolio() + " ya tiene pagos o ajustes aplicados. "
+                        + "Desaplícalos antes de corregir la fecha de inicio.");
+            }
+            if (first != null) {
+                chargeService.voidInternal(first.getId(), "Corrección de fecha de inicio: " + reason, true);
+                data.put("voidedCharge", first.getFolio());
+            }
+            s.setStartDate(start);
+            s.setBillingAnchorDay(start.getDayOfMonth());
+            LocalDate end = PeriodMath.periodEnd(start, s.getBillingPeriod(), s.getBillingAnchorDay());
+            s.setCurrentPeriodStart(start);
+            s.setCurrentPeriodEnd(end);
+            s.setNextChargeOn(end.plusDays(1));
+            subscriptions.saveAndFlush(s);
+            Charge issued = issuePeriodCharge(s, start, end, s.getPrice(), s.getPlanId(), !"NONE".equals(s.getDiscountType()));
+            data.put("newCharge", issued.getFolio());
+            data.put("periodEnd", end.toString());
+        } else {
+            throw new BusinessException("Solo se corrige la fecha de inicio antes de que termine el primer periodo");
+        }
+
+        events.record(s, "START_DATE_CORRECTED", status, s.getMrr(), start, data);
+        Map<String, Object> old = new HashMap<>();
+        old.put("startDate", before.toString());
+        audit.record(AuditEntry.success("subscriptions", "SUBSCRIPTION_START_DATE_CORRECTED", "Subscription", id).before(old)
+                .after(Map.of("startDate", start.toString())).detail(reason).build());
+        if (status == SubscriptionStatus.PENDING_ACTIVATION && !start.isAfter(today)) {
+            activate(s, start, "ACTIVATED");
+        } else if (status == SubscriptionStatus.ACTIVE || status == SubscriptionStatus.GRACE) {
+            applyCollectionRules(id, today);
+        }
         return s;
     }
 

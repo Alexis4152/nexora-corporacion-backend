@@ -11,6 +11,7 @@ import com.nexora.corp.subscriptions.SubscriptionDtos.DiscountRequest;
 import com.nexora.corp.subscriptions.SubscriptionDtos.ExtendTrialRequest;
 import com.nexora.corp.subscriptions.SubscriptionDtos.ReasonRequest;
 import com.nexora.corp.subscriptions.SubscriptionDtos.SellerRequest;
+import com.nexora.corp.subscriptions.SubscriptionDtos.StartDateRequest;
 import com.nexora.corp.subscriptions.SubscriptionDtos.SubscriptionDetail;
 import com.nexora.corp.subscriptions.SubscriptionDtos.SubscriptionRow;
 import com.nexora.corp.subscriptions.SubscriptionDtos.TermsRequest;
@@ -103,6 +104,12 @@ public class SubscriptionController {
     @PreAuthorize("hasAuthority('subscriptions.update')")
     public ApiResponse<SubscriptionDetail> terms(@PathVariable Long id, @Valid @RequestBody TermsRequest request) {
         return ApiResponse.ok(query.detail(service.updateTerms(id, request).getId()), "Condiciones actualizadas");
+    }
+
+    @PutMapping("/{id}/start-date")
+    @PreAuthorize("hasAuthority('subscriptions.correct')")
+    public ApiResponse<SubscriptionDetail> startDate(@PathVariable Long id, @Valid @RequestBody StartDateRequest request) {
+        return ApiResponse.ok(query.detail(service.correctStartDate(id, request).getId()), "Fecha de inicio corregida");
     }
 
     @PutMapping("/{id}/seller")

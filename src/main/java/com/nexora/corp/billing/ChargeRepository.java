@@ -31,6 +31,8 @@ public interface ChargeRepository extends JpaRepository<Charge, Long> {
             + "AND c.periodStart = :periodStart")
     Optional<Charge> findPeriodCharge(Long subscriptionId, LocalDate periodStart);
 
+    List<Charge> findBySubscriptionIdAndStatusNot(Long subscriptionId, String status);
+
     @Query("SELECT c FROM Charge c WHERE c.subscriptionId = :subscriptionId AND c.status IN ('OPEN', 'PARTIAL') ORDER BY c.dueDate")
     List<Charge> openForSubscription(Long subscriptionId);
 }
